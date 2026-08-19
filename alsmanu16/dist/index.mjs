@@ -1,5 +1,7 @@
 // PATCH_MASTER_FIX_APPLIED
 // PATCH_FIXES_V3_APPLIED
+// RUNTIME_BAILEYS_EXTERNAL_PATCH
+import * as installedBaileys from "@whiskeysockets/baileys";
 import * as _callsMod from './calls.mjs';
 import * as _reportsMod from './reports.mjs';
 import * as _personsMod from './persons.mjs';
@@ -292824,8 +292826,7 @@ function clearAuthDir(userId) {
   }
 }
 function makeBaileysSocket(authState) {
-  const { makeWASocket: makeWASocket2 } = (init_lib6(), __toCommonJS(lib_exports4));
-  return makeWASocket2({
+  return installedBaileys.makeWASocket({
     auth: authState,
     printQRInTerminal: false,
     browser: ["Ubuntu", "Chrome", "124.0.0"],

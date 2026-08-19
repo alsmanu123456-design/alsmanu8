@@ -20,6 +20,15 @@ const RUNTIME_DIR = join(BASE_DIR, ".runtime");
 const PID_FILE = join(RUNTIME_DIR, "bootstrap.pid");
 const DEPS_STAMP = join(RUNTIME_DIR, "dependencies.sha256");
 const TMP_DIRS = [join(BASE_DIR, "tmp"), join(BASE_DIR, "temp"), join(BASE_DIR, "downloads")];
+const BUNDLE_PATCH_MARKER = "// RUNTIME_BAILEYS_EXTERNAL_PATCH";
+const REQUIRED_PACKAGES = [
+  "@whiskeysockets/baileys",
+  "node-telegram-bot-api",
+  "libphonenumber-js",
+  "pino",
+  "express",
+  "qrcode",
+];
 let runner = null;
 let engine = null;
 let shuttingDown = false;
@@ -48,16 +57,75 @@ function dependencyFingerprint() {
   return hash.digest("hex");
 }
 
+function readPackageVersion(packageName) {
+  try {
+    const packageJson = join(BASE_DIR, "node_modules", packageName, "package.json");
+    return JSON.parse(readFileSync(packageJson, "utf8")).version;
+  } catch {
+    return null;
+  }
+}
+
+function dependencyProblems() {
+  const manifest = JSON.parse(readFileSync(join(BASE_DIR, "package.json"), "utf8"));
+  const declared = {
+    ...(manifest.dependencies ?? {}),
+    ...(manifest.optionalDependencies ?? {}),
+  };
+  return REQUIRED_PACKAGES.flatMap((name) => {
+    const installed = readPackageVersion(name);
+    const expected = declared[name];
+    if (!installed) return [`${name} غير مثبتة`];
+    if (name === "@whiskeysockets/baileys" && expected && installed !== expected) {
+      return [`${name} قديمة (${installed}) والمطلوب ${expected}`];
+    }
+    return [];
+  });
+}
+
 async function ensureDependenciesOnce() {
   const fingerprint = dependencyFingerprint();
   const previous = existsSync(DEPS_STAMP) ? readFileSync(DEPS_STAMP, "utf8").trim() : "";
-  const modulesReady = existsSync(join(BASE_DIR, "node_modules", "node-telegram-bot-api"));
-  if (modulesReady && previous === fingerprint) {
+  const problems = dependencyProblems();
+  if (problems.length === 0 && previous === fingerprint) {
     ok("التبعيات ثابتة — لا حاجة لإعادة التثبيت");
     return;
   }
+  if (problems.length > 0) wrn(`تبعيات تحتاج تحديثاً: ${problems.join("، ")}`);
   await ensurePackages(BASE_DIR);
-  if (existsSync(join(BASE_DIR, "node_modules"))) writeFileSync(DEPS_STAMP, fingerprint, { mode: 0o600 });
+  const remaining = dependencyProblems();
+  if (remaining.length > 0) {
+    throw new Error(`تعذر تجهيز التبعيات: ${remaining.join("، ")}`);
+  }
+  writeFileSync(DEPS_STAMP, dependencyFingerprint(), { mode: 0o600 });
+}
+
+function ensureBundleUsesInstalledBaileys() {
+  const bundlePath = join(BASE_DIR, "dist", "index.mjs");
+  if (!existsSync(bundlePath)) throw new Error("dist/index.mjs غير موجود");
+  const bundle = readFileSync(bundlePath, "utf8");
+  if (bundle.includes(BUNDLE_PATCH_MARKER)) {
+    ok("باندل واتساب مضبوط على Baileys المثبتة");
+    return;
+  }
+
+  const importAnchor = "import * as _callsMod from './calls.mjs';";
+  const oldSocket = `function makeBaileysSocket(authState) {
+  const { makeWASocket: makeWASocket2 } = (init_lib6(), __toCommonJS(lib_exports4));
+  return makeWASocket2({`;
+  const newSocket = `function makeBaileysSocket(authState) {
+  return installedBaileys.makeWASocket({`;
+  if (!bundle.includes(importAnchor) || !bundle.includes(oldSocket)) {
+    throw new Error("تعذر تحديث باندل Baileys بأمان — صيغة dist/index.mjs غير متوقعة");
+  }
+
+  const patched = bundle
+    .replace(importAnchor, `${BUNDLE_PATCH_MARKER}
+import * as installedBaileys from "@whiskeysockets/baileys";
+${importAnchor}`)
+    .replace(oldSocket, newSocket);
+  writeFileSync(bundlePath, patched);
+  ok("تم ربط الباندل بمكتبة Baileys المثبتة حديثاً");
 }
 
 function cleanBotTemp() {
@@ -109,6 +177,7 @@ async function main() {
   applyDefaults();
   cleanBotTemp();
   await ensureDependenciesOnce();
+  ensureBundleUsesInstalledBaileys();
   if (process.argv.includes("--check-only")) {
     ok("فحص bootstrap اكتمل دون تشغيل البوت");
     return;

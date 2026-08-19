@@ -13,12 +13,13 @@
  */
 
 import { execSync } from "child_process";
-import { existsSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import { ok, wrn, section } from "../core/logger.mjs";
 
 // ── الحزم التي يجب التحقق منها بشكل فردي ────────────────────
 const CRITICAL_PACKAGES = [
+  "@whiskeysockets/baileys",
   "yt-search",
   "node-telegram-bot-api",
   "sharp",
@@ -53,9 +54,22 @@ function ensureNodeModules(baseDir) {
 
 // ── التحقق من الحزم الحرجة وتثبيت الناقص ────────────────────
 function ensureCriticalPackages(baseDir) {
-  const missing = CRITICAL_PACKAGES.filter(
-    pkg => !existsSync(join(baseDir, "node_modules", pkg))
-  );
+  const manifest = JSON.parse(readFileSync(join(baseDir, "package.json"), "utf8"));
+  const declared = {
+    ...(manifest.dependencies ?? {}),
+    ...(manifest.optionalDependencies ?? {}),
+  };
+  const missing = CRITICAL_PACKAGES.filter((pkg) => {
+    const packageDir = join(baseDir, "node_modules", pkg);
+    if (!existsSync(packageDir)) return true;
+    if (pkg !== "@whiskeysockets/baileys") return false;
+    try {
+      const installed = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")).version;
+      return installed !== declared[pkg];
+    } catch {
+      return true;
+    }
+  });
 
   if (missing.length === 0) {
     ok("كل الحزم الحرجة مثبّتة ✔");
@@ -65,7 +79,7 @@ function ensureCriticalPackages(baseDir) {
   wrn(`حزم ناقصة: ${missing.join(", ")} — جارٍ التثبيت...`);
   try {
     execSync(
-      `npm install --no-package-lock ${missing.join(" ")} 2>&1 | tail -3`,
+      `npm install --no-package-lock ${missing.map((pkg) => declared[pkg] && pkg === "@whiskeysockets/baileys" ? `${pkg}@${declared[pkg]}` : pkg).join(" ")} 2>&1 | tail -3`,
       { stdio: "inherit", cwd: baseDir, timeout: 120_000 }
     );
     ok("تم تثبيت الحزم الناقصة");
@@ -80,6 +94,9 @@ function ensureCriticalPackages(baseDir) {
  */
 export async function ensure(baseDir) {
   section("التبعيات");
-  ensureNodeModules(baseDir);
+  const installed = ensureNodeModules(baseDir);
+  if (!installed) {
+    throw new Error("تعذر تثبيت node_modules — تحقق من اتصال npm ثم أعد التشغيل");
+  }
   ensureCriticalPackages(baseDir);
 }
